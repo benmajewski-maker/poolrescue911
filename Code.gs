@@ -365,6 +365,10 @@ function getStripeKey_() {
   return key;
 }
 
+// Single shared Stripe Product that all invoice Prices attach to, so the
+// Products catalog doesn't get a new entry every time an invoice is generated.
+const STRIPE_PRODUCT_ID = 'prod_V04yo9TW1MXNN0';
+
 function stripeRequest_(path, payload) {
   const response = UrlFetchApp.fetch('https://api.stripe.com/v1/' + path, {
     method: 'post',
@@ -393,21 +397,25 @@ function createInvoice_(params) {
 
   const amountCents = Math.round(amount * 100);
 
-  let productName;
+  let priceNickname;
   if (params.customer_id) {
-    productName = 'Pool Service - ' + customerName + ' - ' + billingMonth;
+    priceNickname = 'Pool Service - ' + customerName + ' - ' + billingMonth;
     if (params.extra_description) {
-      productName += ' (+ ' + params.extra_description + ')';
+      priceNickname += ' (+ ' + params.extra_description + ')';
     }
   } else {
     // One-time invoice with no recurring customer record.
-    productName = customerName + ' - ' + (params.extra_description || 'Service');
+    priceNickname = customerName + ' - ' + (params.extra_description || 'Service');
   }
 
   const price = stripeRequest_('prices', {
     'currency': 'usd',
     'unit_amount': String(amountCents),
-    'product_data[name]': productName
+    'product': STRIPE_PRODUCT_ID,
+    'nickname': priceNickname,
+    'metadata[customer_id]': params.customer_id || '',
+    'metadata[customer_name]': customerName,
+    'metadata[billing_month]': billingMonth
   });
 
   const paymentLink = stripeRequest_('payment_links', {
