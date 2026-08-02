@@ -507,14 +507,14 @@ function calcDoses() {
     // Sodium bicarb: ~1.4 lbs per 10k gal raises pH ~0.2 (also raises alk ~10 ppm)
     const rise = 7.4 - ph;
     const lbs = Math.round((rise/0.2)*1.4*(gallons/10000)*10)/10;
-    doses.push({name:'Sodium Bicarb — pH↑ + Alk↑', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:0.58, note:'Also raises alkalinity ~10 ppm per lb/10k gal'});
+    doses.push({name:'Sodium Bicarb — pH↑ + Alk↑', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:0.56, note:'Also raises alkalinity ~10 ppm per lb/10k gal'});
   }
 
   // Alkalinity — Sodium Bicarb: 1.5 lbs per 10k gal raises ~10 ppm
   if(alk < 80) {
     const deficit = 100 - alk;
     const lbs = Math.round((deficit/10)*1.5*(gallons/10000)*10)/10;
-    doses.push({name:'Sodium Bicarb — Alk↑', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:0.58, note:`Alk ${alk} → target 100 ppm`});
+    doses.push({name:'Sodium Bicarb — Alk↑', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:0.56, note:`Alk ${alk} → target 100 ppm`});
   } else if(alk > 120) {
     // Lower alk with muriatic acid: 26 fl oz per 10k gal per 10ppm TA decrease
     const excess = alk - 100;
@@ -533,7 +533,7 @@ function calcDoses() {
   if(cya < 30) {
     const deficit = 50 - cya;
     const lbs = Math.round((deficit/10)*0.83*(gallons/10000)*10)/10;
-    doses.push({name:'CYA / Stabilizer', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:1.66, note:`CYA ${cya} → target 50 ppm`});
+    doses.push({name:'CYA / Stabilizer', rec:`${lbs} lbs`, defaultAmt:lbs, unit:'lbs', costPerUnit:1.60, note:`CYA ${cya} → target 50 ppm`});
   }
 
   if(doses.length===0) {
@@ -545,9 +545,9 @@ function calcDoses() {
 const CHEM_OPTIONS = [
   {name:'Liquid Chlorine (12.5%)', unit:'fl oz', costPerUnit:4.50/128},
   {name:'Muriatic Acid (31.45%)', unit:'fl oz', costPerUnit:3.20/32},
-  {name:'Sodium Bicarb', unit:'lbs', costPerUnit:0.58},
+  {name:'Sodium Bicarb', unit:'lbs', costPerUnit:0.56},
   {name:'Calcium Hardness', unit:'lbs', costPerUnit:3.10},
-  {name:'CYA / Stabilizer', unit:'lbs', costPerUnit:1.66},
+  {name:'CYA / Stabilizer', unit:'lbs', costPerUnit:1.60},
   {name:'Shock — Cal-hypo (73%)', unit:'lbs', costPerUnit:4.00}
 ];
 
