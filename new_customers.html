@@ -23,7 +23,8 @@
     .field input,.field select{background:var(--ibg);border:1px solid var(--border);border-radius:8px;color:#fff;font-family:'Inter',sans-serif;font-size:15px;padding:10px 12px;outline:none;min-width:0;}
     .field select option{color:#000;}
     .field input:focus,.field select:focus{border-color:var(--gold);}
-    .two{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+    .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;}
+    .field input,.field select{width:100%;}
     .notes{font-size:13px;color:var(--muted);margin-bottom:10px;white-space:pre-wrap;}
     .btns{display:flex;gap:10px;margin-top:6px;}
     .btn{flex:1;padding:12px;border-radius:8px;font-family:'Oswald',sans-serif;font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;border:none;cursor:pointer;background:var(--gold);color:var(--navy);}
@@ -96,6 +97,7 @@ function render(pending) {
 }
 
 function planChanged(sel) {
+  sel.closest('.card').querySelector('.err').style.display = 'none';
   const opt = sel.options[sel.selectedIndex];
   const rate = sel.closest('.card').querySelector('.f-rate');
   rate.value = opt && opt.dataset.rate ? opt.dataset.rate : '';
