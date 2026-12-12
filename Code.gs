@@ -439,10 +439,17 @@ function handleCashAck_(paymentLinkId) {
     }
 
     if (!md.cash_ack) {
-      stripeRequest_('payment_links/' + id, {
-        'metadata[cash_ack]': Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm")
-      });
-      notifyOwnerCash_(md);
+      // Email the owner first. Only if that works do we mark the link, so a
+      // failed email can be retried by clicking the cash link again.
+      if (notifyOwnerCash_(md)) {
+        try {
+          stripeRequest_('payment_links/' + id, {
+            'metadata[cash_ack]': Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm")
+          });
+        } catch (err) {
+          console.error('Could not save cash_ack on the Stripe link: ' + err);
+        }
+      }
     }
     return cashPage_('Thank you!', "We've noted that you'll pay by cash. No online payment is needed.");
   } catch (err) {
@@ -451,13 +458,23 @@ function handleCashAck_(paymentLinkId) {
   }
 }
 
+// Who gets the "cash payment expected" notice. Set a Script Property named
+// NOTIFY_EMAIL (Project Settings > Script Properties) to choose the address.
+// Without it we fall back to the script owner's own account, which needs an
+// extra Google permission (userinfo.email) to be granted first.
+function notifyEmail_() {
+  const configured = PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
+  return configured && configured.trim() ? configured.trim() : Session.getEffectiveUser().getEmail();
+}
+
+// Returns true if the notice email was sent, false if it failed.
 function notifyOwnerCash_(md) {
   try {
     const who = md.customer_name || 'A customer';
     const period = md.billing_month ? ' for ' + md.billing_month : '';
     const amt = md.amount ? ' ($' + md.amount + ')' : '';
     GmailApp.sendEmail(
-      Session.getEffectiveUser().getEmail(),
+      notifyEmail_(),
       'Cash payment expected: ' + who,
       '',
       {
@@ -467,8 +484,10 @@ function notifyOwnerCash_(md) {
         name: 'El Dorado Pool Rescue'
       }
     );
+    return true;
   } catch (err) {
     console.error('Cash notice email failed: ' + err);
+    return false;
   }
 }
 
