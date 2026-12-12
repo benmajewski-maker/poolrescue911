@@ -87,6 +87,12 @@ function doGet(e) {
     return jsonResponse_(getInvoiceData_(e.parameter.month));
   }
 
+  // Opened by a customer from the "pay by cash" link in their invoice email.
+  // No passcode: the long random payment-link id in the link is the proof.
+  if (action === 'cashAck') {
+    return handleCashAck_(e.parameter.pl);
+  }
+
   return jsonResponse_({ error: 'Unknown action: ' + action });
 }
 
@@ -384,6 +390,88 @@ function stripeRequest_(path, payload) {
   return body;
 }
 
+function stripeGet_(path) {
+  const response = UrlFetchApp.fetch('https://api.stripe.com/v1/' + path, {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + getStripeKey_() },
+    muteHttpExceptions: true
+  });
+  const body = JSON.parse(response.getContentText());
+  if (response.getResponseCode() >= 300) {
+    throw new Error('Stripe error: ' + (body.error && body.error.message ? body.error.message : response.getContentText()));
+  }
+  return body;
+}
+
+// ── Pay-by-cash acknowledgment ───────────────────────────────
+// The invoice email has a "pay by cash" link. When a customer clicks it we
+// save a note on the Stripe payment link and email the owner, so he knows to
+// expect cash instead of an online payment. Clicking again does nothing new.
+
+function cashAckUrl_(paymentLinkId) {
+  const base = ScriptApp.getService().getUrl();
+  return base ? base + '?action=cashAck&pl=' + encodeURIComponent(paymentLinkId) : '';
+}
+
+function cashPage_(title, message) {
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:48px auto;padding:0 20px;text-align:center;color:#222;">
+      <h2 style="color:#0c1a2c;">${escapeHtml_(title)}</h2>
+      <p style="font-size:16px;line-height:1.5;">${escapeHtml_(message)}</p>
+      <p style="color:#888;font-size:13px;margin-top:32px;">El Dorado Pool Rescue</p>
+    </div>`;
+  return HtmlService.createHtmlOutput(html).setTitle('El Dorado Pool Rescue');
+}
+
+function handleCashAck_(paymentLinkId) {
+  const id = String(paymentLinkId || '');
+  // Real Stripe payment-link ids look like plink_ followed by letters/digits.
+  if (!/^plink_[A-Za-z0-9]+$/.test(id)) {
+    return cashPage_('Link not recognized', 'Please contact us at help@poolrescue911.net and we will sort it out.');
+  }
+
+  try {
+    const link = stripeGet_('payment_links/' + id);
+    const md = link.metadata || {};
+    // Only links created by this app carry a customer name.
+    if (!md.customer_name) {
+      return cashPage_('Link not recognized', 'Please contact us at help@poolrescue911.net and we will sort it out.');
+    }
+
+    if (!md.cash_ack) {
+      stripeRequest_('payment_links/' + id, {
+        'metadata[cash_ack]': Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm")
+      });
+      notifyOwnerCash_(md);
+    }
+    return cashPage_('Thank you!', "We've noted that you'll pay by cash. No online payment is needed.");
+  } catch (err) {
+    console.error('Cash acknowledgment failed: ' + err);
+    return cashPage_('Something went wrong', 'Please contact us at help@poolrescue911.net.');
+  }
+}
+
+function notifyOwnerCash_(md) {
+  try {
+    const who = md.customer_name || 'A customer';
+    const period = md.billing_month ? ' for ' + md.billing_month : '';
+    const amt = md.amount ? ' ($' + md.amount + ')' : '';
+    GmailApp.sendEmail(
+      Session.getEffectiveUser().getEmail(),
+      'Cash payment expected: ' + who,
+      '',
+      {
+        htmlBody: '<p><strong>' + escapeHtml_(who) + '</strong> clicked "pay by cash" on their invoice' +
+                  escapeHtml_(period) + escapeHtml_(amt) + '.</p>' +
+                  '<p>No online payment is expected. Watch for cash.</p>',
+        name: 'El Dorado Pool Rescue'
+      }
+    );
+  } catch (err) {
+    console.error('Cash notice email failed: ' + err);
+  }
+}
+
 // Creates a one-off Stripe Price for the invoice total, then a Payment
 // Link pointing at it, and logs the result to the Monthly Invoice tab.
 function createInvoice_(params) {
@@ -418,39 +506,92 @@ function createInvoice_(params) {
     'metadata[billing_month]': billingMonth
   });
 
+  // The metadata is what the "pay by cash" link reads later, so the owner's
+  // notice can say who, which month and how much.
   const paymentLink = stripeRequest_('payment_links', {
     'line_items[0][price]': price.id,
-    'line_items[0][quantity]': '1'
+    'line_items[0][quantity]': '1',
+    'metadata[customer_name]': customerName,
+    'metadata[billing_month]': billingMonth,
+    'metadata[amount]': amount.toFixed(2)
   });
 
   logInvoice_(params, billingMonth, amount, paymentLink.url);
 
   let emailed = false;
   if (params.customer_email) {
-    emailed = sendInvoiceEmail_(params, billingMonth, amount, paymentLink.url);
+    emailed = sendInvoiceEmail_(params, billingMonth, amount, paymentLink.url, paymentLink.id);
   }
 
   return { url: paymentLink.url, emailed: emailed };
 }
 
-function sendInvoiceEmail_(params, billingMonth, amount, url) {
+function escapeHtml_(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+function money_(n) {
+  return '$' + Number(n).toFixed(2);
+}
+
+// Builds the list of invoice lines shown in the customer's email.
+// Each line is { label, html } where html is the right-hand side.
+function buildInvoiceLines_(params, billingMonth, amount) {
+  const lines = [];
+
+  if (Number(params.service_fee) > 0) {
+    lines.push({ label: 'Monthly Service (' + billingMonth + ')', html: money_(params.service_fee) });
+  }
+
+  // Chemicals: charged, or waived as a courtesy, or none at all (no line).
+  if (Number(params.chemical_total) > 0) {
+    lines.push({ label: 'Chemical Charges', html: money_(params.chemical_total) });
+  } else if (String(params.chemical_waived) === '1' && Number(params.chemical_original) > 0) {
+    lines.push({
+      label: 'Chemical Charges',
+      html: '<span style="color:#999;text-decoration:line-through;">' + money_(params.chemical_original) +
+            '</span>&nbsp; <strong>No charge (courtesy)</strong>'
+    });
+  }
+
+  // Extra items (baskets, repairs, etc.). New pages send a list; older pages
+  // sent a single description + amount, which is still supported.
+  let items = [];
+  try { items = JSON.parse(params.extra_items || '[]'); } catch (err) { items = []; }
+  if (items.length) {
+    items.forEach(it => {
+      const qty = Number(it.qty) || 1;
+      const price = Number(it.price) || 0;
+      const line = Number(it.line) || Math.round(qty * price * 100) / 100;
+      const detail = qty !== 1 ? ' (' + qty + ' × ' + money_(price) + ')' : '';
+      lines.push({ label: String(it.desc || 'Additional item') + detail, html: money_(line) });
+    });
+  } else if (params.extra_amount && Number(params.extra_amount) > 0) {
+    lines.push({ label: params.extra_description || 'Additional Service', html: money_(params.extra_amount) });
+  }
+
+  if (lines.length === 0 && params.extra_description) {
+    lines.push({ label: params.extra_description, html: money_(amount) });
+  }
+  return lines;
+}
+
+function sendInvoiceEmail_(params, billingMonth, amount, url, paymentLinkId) {
   try {
     const navy = '#0c1a2c';
     const gold = '#c8a548';
 
-    const lineItems = [];
-    if (params.service_fee) lineItems.push(['Monthly Service (' + billingMonth + ')', Number(params.service_fee)]);
-    if (params.chemical_total) lineItems.push(['Chemical Charges', Number(params.chemical_total)]);
-    if (params.extra_amount && Number(params.extra_amount) > 0) {
-      lineItems.push([params.extra_description || 'Additional Service', Number(params.extra_amount)]);
-    }
-    if (lineItems.length === 0 && params.extra_description) {
-      lineItems.push([params.extra_description, amount]);
-    }
-
-    const rows = lineItems
-      .map(([label, val]) => `<tr><td style="padding:4px 12px 4px 0;color:#666;">${label}</td><td style="padding:4px 0;text-align:right;">$${Number(val).toFixed(2)}</td></tr>`)
+    const rows = buildInvoiceLines_(params, billingMonth, amount)
+      .map(l => `<tr><td style="padding:4px 12px 4px 0;color:#666;">${escapeHtml_(l.label)}</td><td style="padding:4px 0;text-align:right;">${l.html}</td></tr>`)
       .join('');
+
+    // "Pay by cash" link: lets the customer tell us they'll pay cash.
+    const cashUrl = paymentLinkId ? cashAckUrl_(paymentLinkId) : '';
+    const cashHtml = cashUrl
+      ? `<p style="text-align:center;margin:0 0 20px;font-size:13px;color:#666;">Prefer to pay by cash? <a href="${escapeHtml_(cashUrl)}" style="color:${navy};font-weight:600;">Let us know</a> and we'll watch for it.</p>`
+      : '';
 
     const htmlBody = `
     <div style="font-family:'Inter',Arial,sans-serif;max-width:600px;margin:0 auto;color:#222;">
@@ -468,6 +609,7 @@ function sendInvoiceEmail_(params, billingMonth, amount, url) {
         <p style="text-align:center;margin:24px 0;">
           <a href="${url}" style="background:${gold};color:${navy};font-family:'Oswald',sans-serif;font-weight:700;letter-spacing:.05em;text-transform:uppercase;text-decoration:none;padding:14px 28px;border-radius:8px;display:inline-block;">Pay Invoice</a>
         </p>
+        ${cashHtml}
         <p style="color:#666;font-size:12px;">If the button doesn't work, copy and paste this link: <br>${url}</p>
         <p style="margin-top:24px;color:#666;font-size:12px;">Thanks for choosing El Dorado Pool Rescue!</p>
       </div>

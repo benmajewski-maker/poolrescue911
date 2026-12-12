@@ -49,6 +49,15 @@
     .pv-note{font-size:12px;color:var(--muted);margin-top:12px;}
     .pv-warn{font-size:12px;color:var(--danger);margin-top:12px;}
     .btn-secondary{background:transparent;color:var(--muted);border:1px solid var(--border);}
+    .items-lbl{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-top:14px;}
+    .item-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-bottom:8px;border-bottom:1px solid var(--border);}
+    .item-row input{background:var(--ibg);border:1px solid var(--border);border-radius:6px;color:#fff;font-size:13px;padding:8px;min-width:0;}
+    .it-desc{flex:1 1 100%;}
+    .it-qty{flex:0 0 52px;text-align:center;}
+    .it-price{flex:1 1 80px;text-align:right;}
+    .it-line{flex:0 0 74px;text-align:right;font-size:13px;color:#fff;}
+    .it-x{flex:0 0 32px;height:32px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;}
+    .btn-add{margin-top:10px;width:100%;padding:9px;border-radius:8px;border:1px dashed var(--gold);background:transparent;color:var(--gold);font-family:'Oswald',sans-serif;font-size:12px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;}
   </style>
 </head>
 <body>
@@ -158,10 +167,9 @@ function renderList(customers) {
       <div class="row"><span>Monthly Service Fee</span><span>$${c.serviceFee.toFixed(2)}</span></div>
       <div class="row"><span>Chemical Charges</span><span id="chemDisplay_${i}">$${c.chemicalTotal.toFixed(2)}</span></div>
       ${c.chemicalTotal > 0 ? `<label class="chk-row"><input type="checkbox" id="chem_${i}" checked onchange="updateTotal(${i})"> Charge for chemicals</label>` : ''}
-      <div class="extra-row">
-        <input type="text" class="extra-desc" id="extraDesc_${i}" placeholder="Extra item (e.g. repair, salt cell)">
-        <input type="number" class="extra-amt" id="extraAmt_${i}" placeholder="$0.00" step="0.01" min="0" oninput="updateTotal(${i})">
-      </div>
+      <div class="items-lbl">Extra items (baskets, repairs, etc.)</div>
+      <div id="items_${i}"></div>
+      <button type="button" class="btn-add" onclick="addItem(${i})">+ Add item</button>
       <div class="row total"><span>Total Due</span><span id="totalDisplay_${i}">$${c.total.toFixed(2)}</span></div>
       <button class="btn" id="btn_${i}" onclick="previewInvoice(${i})">Preview Invoice</button>
       <div id="result_${i}"></div>
@@ -237,10 +245,53 @@ function getInvoiceParts(i) {
   const chemBox = document.getElementById('chem_' + i);
   const waived = !!chemBox && !chemBox.checked;
   const chem = waived ? 0 : c.chemicalTotal;
-  const extraAmt = parseFloat(document.getElementById('extraAmt_' + i).value) || 0;
-  const extraDesc = document.getElementById('extraDesc_' + i).value.trim();
+  const { items, warnings } = readItems(i);
+  const extraAmt = Math.round(items.reduce((s, it) => s + it.line, 0) * 100) / 100;
+  const extraDesc = items.map(it => it.desc).join(', ');
   const total = Math.round((c.serviceFee + chem + extraAmt) * 100) / 100;
-  return { c, waived, chem, extraAmt, extraDesc, total };
+  return { c, waived, chem, items, warnings, extraAmt, extraDesc, total };
+}
+
+// ── Extra items (baskets, repairs, etc.) ─────────────────────
+// Reads every item row on a customer card. A row needs a price to count;
+// rows that have a description but no price are reported as warnings so
+// they are never silently dropped.
+function readItems(i) {
+  const items = [];
+  const warnings = [];
+  document.querySelectorAll('#items_' + i + ' .item-row').forEach(row => {
+    const desc = row.querySelector('.it-desc').value.trim();
+    const qtyRaw = parseFloat(row.querySelector('.it-qty').value);
+    const qty = qtyRaw > 0 ? qtyRaw : 1;
+    const price = parseFloat(row.querySelector('.it-price').value) || 0;
+    const line = Math.round(qty * price * 100) / 100;
+    row.querySelector('.it-line').textContent = '$' + line.toFixed(2);
+    if (!desc && price <= 0) return; // empty row: ignore
+    if (price <= 0) {
+      warnings.push('"' + desc + '" has no price and was left off.');
+      return;
+    }
+    items.push({ desc: desc || 'Additional item', qty: qty, price: price, line: line });
+  });
+  return { items, warnings };
+}
+
+function addItem(i) {
+  const row = document.createElement('div');
+  row.className = 'item-row';
+  row.innerHTML = `
+    <input type="text" class="it-desc" placeholder="Item (e.g. skimmer basket)" oninput="updateTotal(${i})">
+    <input type="number" class="it-qty" value="1" min="1" step="1" inputmode="numeric" oninput="updateTotal(${i})">
+    <input type="number" class="it-price" placeholder="$ each" step="0.01" min="0" inputmode="decimal" oninput="updateTotal(${i})">
+    <span class="it-line">$0.00</span>
+    <button type="button" class="it-x" onclick="removeItem(${i}, this)" aria-label="Remove item">&times;</button>`;
+  document.getElementById('items_' + i).appendChild(row);
+  row.querySelector('.it-desc').focus();
+}
+
+function removeItem(i, btn) {
+  btn.closest('.item-row').remove();
+  updateTotal(i);
 }
 
 function updateTotal(i) {
@@ -273,8 +324,9 @@ function showPreview(opts) {
       ${rows}
       <div class="pv-row pv-total"><span>Total Due</span><span>$${opts.total.toFixed(2)}</span></div>
       ${opts.email
-        ? `<div class="pv-note">Will be emailed to <b>${esc(opts.email)}</b> with a payment link.</div>`
+        ? `<div class="pv-note">Will be emailed to <b>${esc(opts.email)}</b> with a payment link and a "pay by cash" option.</div>`
         : `<div class="pv-warn">No email on file. A payment link will be created, but nothing will be emailed.</div>`}
+      ${(opts.warnings || []).map(w => `<div class="pv-warn">${esc(w)}</div>`).join('')}
       ${blocked ? '<div class="pv-warn">The total must be greater than $0 to send.</div>' : ''}
       <button class="btn" onclick="confirmPreview()" ${blocked ? 'disabled' : ''}>Send Invoice</button>
       <button class="btn btn-secondary" onclick="closePreview()">Back / Edit</button>
@@ -300,15 +352,17 @@ function previewInvoice(i) {
   if (p.c.chemicalTotal > 0) {
     lines.push({ label: 'Chemical Charges', amount: p.chem, waived: p.waived, was: p.c.chemicalTotal });
   }
-  if (p.extraAmt > 0) {
-    lines.push({ label: p.extraDesc || 'Additional Service', amount: p.extraAmt });
-  }
+  p.items.forEach(it => {
+    const detail = it.qty !== 1 ? ' (' + it.qty + ' × $' + it.price.toFixed(2) + ')' : '';
+    lines.push({ label: it.desc + detail, amount: it.line });
+  });
   showPreview({
     who: p.c.name,
     period: p.c.billingMonth,
     lines: lines,
     total: p.total,
     email: p.c.email,
+    warnings: p.warnings,
     onSend: () => generateLink(i)
   });
 }
@@ -353,6 +407,9 @@ function generateLink(i) {
   payload.append('billing_month', c.billingMonth);
   payload.append('service_fee', c.serviceFee);
   payload.append('chemical_total', p.chem);
+  payload.append('chemical_waived', p.waived ? '1' : '0');
+  payload.append('chemical_original', c.chemicalTotal);
+  payload.append('extra_items', JSON.stringify(p.items));
   payload.append('extra_description', p.extraDesc);
   payload.append('extra_amount', p.extraAmt);
   payload.append('amount', p.total);
