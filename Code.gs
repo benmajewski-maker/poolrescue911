@@ -87,6 +87,12 @@ function doGet(e) {
     return jsonResponse_(getInvoiceData_(e.parameter.month));
   }
 
+  if (action === 'getPendingCustomers') {
+    const denied = requirePasscode_(e.parameter.passcode);
+    if (denied) return jsonResponse_(denied);
+    return jsonResponse_(getPendingCustomers_());
+  }
+
   // Opened by a customer from the "pay by cash" link in their invoice email.
   // No passcode: the long random payment-link id in the link is the proof.
   if (action === 'cashAck') {
@@ -104,6 +110,17 @@ function doPost(e) {
       return jsonResponse_({ error: 'Invalid passcode.' });
     }
     return jsonResponse_(createInvoice_(params));
+  }
+
+  // New customer sign-up. Public on purpose; it can only add a "Pending" row.
+  if (params.action === 'submitIntake') {
+    return jsonResponse_(submitIntake_(params));
+  }
+
+  if (params.action === 'approveCustomer' || params.action === 'dismissPending') {
+    const denied = requirePasscode_(params.passcode);
+    if (denied) return jsonResponse_(denied);
+    return jsonResponse_(params.action === 'approveCustomer' ? approveCustomer_(params) : dismissPending_(params));
   }
 
   if (!params.customer_name) {
@@ -137,6 +154,300 @@ function getCustomers_() {
       rate: Number(r['Monthly Rate ($)']) || 0,
       customTasks: r['Custom Tasks'] || ''
     }));
+}
+
+// ── New customer intake & approval ───────────────────────────────
+// Flow: a customer fills in customer_intake.html -> a row lands in the
+// "Pending Customers" tab -> the owner reviews it on new_customers.html and
+// approves it, which adds the customer to the Customers tab with the next
+// customer number. Nothing public ever writes straight to Customers.
+
+const PENDING_SHEET_NAME = 'Pending Customers';
+const PRICE_LIST_SHEET_NAMES = ['Price List'];
+const PENDING_HEADERS = ['Pending ID', 'Submitted', 'Status', 'Full Name', 'Email', 'Phone',
+  'Service Address', 'Pool Gallons', 'Salt System', 'Notes', 'Customer ID', 'Decided'];
+const INTAKE_MAX_PENDING = 200;   // stop accepting if this many are waiting
+const INTAKE_MAX_PER_HOUR = 30;   // all visitors combined
+
+// Stricter than checkPasscode_: these actions expose or change customer data,
+// so they are refused outright until a PASSCODE Script Property exists.
+// Returns null when allowed, or an { error } object to send back.
+function requirePasscode_(passcode) {
+  const expected = PropertiesService.getScriptProperties().getProperty('PASSCODE');
+  if (!expected) return { error: 'Set a PASSCODE in Script Properties before using the New Customers page.' };
+  if (passcode !== expected) return { error: 'Invalid passcode.' };
+  return null;
+}
+
+// Trims, flattens whitespace/control characters and caps the length.
+function cleanText_(v, max) {
+  let s = String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (s.length > max) s = s.slice(0, max).trim();
+  return s;
+}
+
+// A typed value must never be run as a spreadsheet formula.
+function stripFormula_(s) {
+  return String(s).replace(/^[=+\-@\s]+/, '');
+}
+
+const EMAIL_RE_ = /^[A-Za-z0-9][^\s@]*@[^\s@]+\.[^\s@]{2,}$/;
+const PHONE_RE_ = /^[0-9+()\-.\s]*(?:\s?(?:x|ext\.?)\s?[0-9]+)?$/i;
+
+function getPendingSheet_(ss, create) {
+  let sheet = ss.getSheetByName(PENDING_SHEET_NAME);
+  if (!sheet && create) {
+    sheet = ss.insertSheet(PENDING_SHEET_NAME);
+    sheet.appendRow(PENDING_HEADERS);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+// Reads the service plans and rates from the Price List tab. Falls back to a
+// built-in list if the tab can't be read.
+function getPlans_() {
+  const fallback = [
+    { plan: 'Basic', rate: 115 }, { plan: 'Essential', rate: 135 },
+    { plan: 'Full Service', rate: 185 }, { plan: 'Premium', rate: 225 }
+  ];
+  try {
+    const sheet = getSheetByNames_(getSpreadsheet_(), PRICE_LIST_SHEET_NAMES);
+    if (!sheet) return fallback;
+    const v = sheet.getDataRange().getValues();
+    const start = v.findIndex(r => String(r[0]).trim() === 'Plan' && /monthly rate/i.test(String(r[1])));
+    if (start < 0) return fallback;
+    const plans = [];
+    for (let i = start + 1; i < v.length; i++) {
+      const name = String(v[i][0]).trim();
+      const rate = Number(v[i][1]);
+      if (!name || !(rate > 0)) break;
+      plans.push({ plan: name, rate: rate });
+    }
+    return plans.length ? plans : fallback;
+  } catch (err) {
+    return fallback;
+  }
+}
+
+// PUBLIC. Called by the customer's own form. Only ever adds a "Pending" row.
+function submitIntake_(params) {
+  // Hidden "website" box: real people never see it, bots fill it in.
+  // Pretend it worked so they don't try again.
+  if (cleanText_(params.website, 50)) return { ok: true };
+
+  const name = stripFormula_(cleanText_(params.full_name, 100));
+  const email = cleanText_(params.email, 120);
+  const phone = cleanText_(params.phone, 30);
+  const address = stripFormula_(cleanText_(params.address, 200));
+  const notes = stripFormula_(cleanText_(params.notes, 500));
+  let gallons = Number(String(params.gallons || '').replace(/,/g, ''));
+  gallons = gallons > 0 && gallons <= 200000 ? Math.round(gallons) : '';
+  const saltRaw = cleanText_(params.salt, 10).toLowerCase();
+  const salt = saltRaw === 'yes' ? 'Yes' : saltRaw === 'no' ? 'No' : 'Not sure';
+
+  if (name.length < 2) return { error: 'Please enter your full name.' };
+  if (!EMAIL_RE_.test(email)) return { error: 'Please enter a valid email address.' };
+  if (!PHONE_RE_.test(phone) || phone.replace(/\D/g, '').length < 7) {
+    return { error: 'Please enter a valid phone number.' };
+  }
+  if (address.length < 6) return { error: 'Please enter your service address.' };
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { error: 'We are busy right now. Please try again in a minute.' };
+  try {
+    const cache = CacheService.getScriptCache();
+    const bucket = 'intake_' + Utilities.formatDate(new Date(), 'GMT', 'yyyyMMddHH');
+    const count = Number(cache.get(bucket)) || 0;
+    if (count >= INTAKE_MAX_PER_HOUR) {
+      return { error: 'Too many requests right now. Please try again later.' };
+    }
+
+    const ss = getSpreadsheet_();
+    const sheet = getPendingSheet_(ss, true);
+    const waiting = sheetToObjects_(sheet).filter(r => String(r['Status']).trim() === 'Pending').length;
+    if (waiting >= INTAKE_MAX_PENDING) {
+      return { error: 'Too many requests right now. Please try again later.' };
+    }
+
+    const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    const valueMap = {
+      'Pending ID': Utilities.getUuid().replace(/-/g, '').slice(0, 12),
+      'Submitted': Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'),
+      'Status': 'Pending',
+      'Full Name': name,
+      'Email': email,
+      'Phone': phone,
+      'Service Address': address,
+      'Pool Gallons': gallons,
+      'Salt System': salt,
+      'Notes': notes
+    };
+    const row = headers.map(h => (h in valueMap) ? valueMap[h] : '');
+    const nextRow = sheet.getLastRow() + 1;
+    // Plain-text cells: keeps phone numbers and dates exactly as typed.
+    sheet.getRange(nextRow, 1, 1, row.length).setNumberFormat('@');
+    sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
+    cache.put(bucket, String(count + 1), 3700);
+  } finally {
+    lock.releaseLock();
+  }
+
+  notifyOwnerIntake_(name);
+  return { ok: true };
+}
+
+function notifyOwnerIntake_(name) {
+  try {
+    GmailApp.sendEmail(
+      notifyEmail_(),
+      'New customer request: ' + name,
+      '',
+      {
+        htmlBody: '<p><strong>' + escapeHtml_(name) + '</strong> filled in the new customer form.</p>' +
+                  '<p>Open your New Customers page to review and approve.</p>',
+        name: 'El Dorado Pool Rescue'
+      }
+    );
+  } catch (err) {
+    console.error('New customer notice failed: ' + err);
+  }
+}
+
+// OWNER ONLY. Everyone waiting for approval, plus the plan list.
+function getPendingCustomers_() {
+  const ss = getSpreadsheet_();
+  const tz = Session.getScriptTimeZone();
+
+  // Existing emails, so a repeat sign-up is flagged. A cell can hold several.
+  const known = {};
+  const custSheet = getSheetByNames_(ss, CUSTOMERS_SHEET_NAMES);
+  (custSheet ? sheetToObjects_(custSheet) : []).forEach(r => {
+    String(r['Email'] || '').toLowerCase().split(/[\s,;]+/).filter(Boolean).forEach(e => {
+      known[e] = String(r['Customer ID'] || '') + ' ' + String(r['Full Name'] || '');
+    });
+  });
+
+  const sheet = getPendingSheet_(ss, false);
+  const pending = (sheet ? sheetToObjects_(sheet) : [])
+    .filter(r => String(r['Status']).trim() === 'Pending')
+    .map(r => ({
+      id: String(r['Pending ID']),
+      submitted: r['Submitted'] instanceof Date
+        ? Utilities.formatDate(r['Submitted'], tz, 'MMM d, h:mm a') : String(r['Submitted'] || ''),
+      name: String(r['Full Name'] || ''),
+      email: String(r['Email'] || ''),
+      phone: String(r['Phone'] || ''),
+      address: String(r['Service Address'] || ''),
+      gallons: Number(r['Pool Gallons']) || 0,
+      salt: String(r['Salt System'] || ''),
+      notes: String(r['Notes'] || ''),
+      duplicate: known[String(r['Email'] || '').toLowerCase().trim()] || ''
+    }));
+
+  return { pending: pending, plans: getPlans_() };
+}
+
+function nextCustomerId_(sheet) {
+  let max = 0;
+  sheetToObjects_(sheet).forEach(r => {
+    const m = /^C(\d+)$/i.exec(String(r['Customer ID']).trim());
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  });
+  return 'C' + String(max + 1).padStart(3, '0');
+}
+
+// Finds a Pending row by its Pending ID. Returns { sheet, headers, rowNumber } or null.
+function findPendingRow_(pendingId) {
+  const sheet = getPendingSheet_(getSpreadsheet_(), false);
+  if (!sheet) return null;
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map(h => String(h).trim());
+  const idCol = headers.indexOf('Pending ID');
+  const statusCol = headers.indexOf('Status');
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idCol]) === String(pendingId) && String(values[i][statusCol]).trim() === 'Pending') {
+      return { sheet: sheet, headers: headers, rowNumber: i + 1 };
+    }
+  }
+  return null;
+}
+
+function markPending_(found, status, customerId) {
+  const when = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const set = (name, value) => {
+    const col = found.headers.indexOf(name);
+    if (col >= 0) found.sheet.getRange(found.rowNumber, col + 1).setValue(value);
+  };
+  set('Status', status);
+  if (customerId) set('Customer ID', customerId);
+  set('Decided', when);
+}
+
+// OWNER ONLY. Adds the customer to the Customers tab and closes the request.
+// The owner can fix typos and sets the plan and rate here.
+function approveCustomer_(params) {
+  const name = stripFormula_(cleanText_(params.full_name, 100));
+  const email = cleanText_(params.email, 120);
+  const phone = cleanText_(params.phone, 30);
+  const address = stripFormula_(cleanText_(params.address, 200));
+  let gallons = Number(String(params.gallons || '').replace(/,/g, ''));
+  gallons = gallons > 0 && gallons <= 200000 ? Math.round(gallons) : '';
+  const salt = cleanText_(params.salt, 10).toLowerCase() === 'yes' ? 'Yes' : 'No';
+  const plan = stripFormula_(cleanText_(params.plan, 40));
+  const rate = Number(params.rate);
+
+  if (name.length < 2) return { error: 'Please enter the customer\'s name.' };
+  if (!EMAIL_RE_.test(email)) return { error: 'Please enter a valid email address.' };
+  if (!PHONE_RE_.test(phone) || phone.replace(/\D/g, '').length < 7) return { error: 'Please enter a valid phone number.' };
+  if (address.length < 6) return { error: 'Please enter the service address.' };
+  if (!plan) return { error: 'Please choose a service plan.' };
+  if (!(rate > 0 && rate <= 5000)) return { error: 'Please enter a monthly rate.' };
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { error: 'Busy, please try again in a moment.' };
+  try {
+    const found = findPendingRow_(params.pending_id);
+    if (!found) return { error: 'That request was already handled.' };
+
+    const ss = getSpreadsheet_();
+    const custSheet = getSheetByNames_(ss, CUSTOMERS_SHEET_NAMES);
+    if (!custSheet) return { error: 'Customers tab not found.' };
+
+    const id = nextCustomerId_(custSheet);
+    const headers = custSheet.getRange(1, 1, 1, custSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    const valueMap = {
+      'Customer ID': id,
+      'Full Name': name,
+      'Email': email,
+      'Phone': phone,
+      'Service Address': address,
+      'Pool Gallons': gallons,
+      'Salt System': salt,
+      'Service Plan': plan,
+      'Monthly Rate ($)': rate,
+      'Active': 'Yes'
+    };
+    custSheet.appendRow(headers.map(h => (h in valueMap) ? valueMap[h] : ''));
+    markPending_(found, 'Approved', id);
+    return { ok: true, id: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// OWNER ONLY. Closes a request without adding the customer.
+function dismissPending_(params) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { error: 'Busy, please try again in a moment.' };
+  try {
+    const found = findPendingRow_(params.pending_id);
+    if (!found) return { error: 'That request was already handled.' };
+    markPending_(found, 'Dismissed', '');
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ── Last readings for a customer ─────────────────────────────────

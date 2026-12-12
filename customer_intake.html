@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>New Customer | El Dorado Pool Rescue</title>
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+  <style>
+    :root{--navy:#0c1a2c;--navy2:#152236;--gold:#c8a548;--muted:#8a9db5;--border:rgba(200,165,72,0.22);--ibg:rgba(255,255,255,0.06);--success:#4caf7d;--danger:#cf4444;}
+    *{margin:0;padding:0;box-sizing:border-box;}
+    body{background:var(--navy);color:#fff;font-family:'Inter',sans-serif;min-height:100vh;padding-bottom:60px;}
+    header{background:#0a1420;border-bottom:1px solid var(--border);padding:14px 16px;display:flex;align-items:center;gap:12px;}
+    .logo{width:38px;height:38px;background:var(--gold);border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:'Oswald',sans-serif;font-size:12px;font-weight:700;color:var(--navy);flex-shrink:0;}
+    .htext h1{font-family:'Oswald',sans-serif;font-size:16px;font-weight:600;letter-spacing:.04em;}
+    .htext p{font-size:10px;color:var(--gold);letter-spacing:.1em;text-transform:uppercase;margin-top:1px;}
+    .container{padding:16px;max-width:560px;margin:0 auto;}
+    .intro{color:var(--muted);font-size:14px;line-height:1.5;margin:6px 0 18px;}
+    .card{background:var(--navy2);border:1px solid var(--border);border-radius:10px;padding:16px;}
+    .field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px;}
+    .lbl{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);}
+    .field input,.field select,.field textarea{background:var(--ibg);border:1px solid var(--border);border-radius:8px;color:#fff;font-family:'Inter',sans-serif;font-size:16px;padding:11px 12px;outline:none;}
+    .field select option{color:#000;}
+    .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--gold);}
+    .hp{position:absolute;left:-9999px;height:0;width:0;overflow:hidden;}
+    .btn{width:100%;padding:13px;border-radius:8px;font-family:'Oswald',sans-serif;font-size:14px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;border:none;cursor:pointer;background:var(--gold);color:var(--navy);}
+    .btn:disabled{opacity:.5;cursor:not-allowed;}
+    .err{color:var(--danger);font-size:13px;margin-bottom:12px;}
+    .thanks{text-align:center;padding:30px 10px;}
+    .thanks h2{font-family:'Oswald',sans-serif;color:var(--gold);font-size:22px;margin-bottom:10px;}
+    .thanks p{color:var(--muted);line-height:1.5;}
+    .hidden{display:none;}
+  </style>
+</head>
+<body>
+<header>
+  <div class="logo">EDPR</div>
+  <div class="htext"><h1>El Dorado Pool Rescue</h1><p>New customer sign-up</p></div>
+</header>
+<div class="container">
+  <div id="formWrap">
+    <p class="intro">Welcome! Please fill in your details so we can set up your pool service. We will be in touch to confirm your plan.</p>
+    <form class="card" id="f" novalidate>
+      <div class="field"><label class="lbl" for="full_name">Full name *</label><input id="full_name" maxlength="100" autocomplete="name" required/></div>
+      <div class="field"><label class="lbl" for="email">Email *</label><input id="email" type="email" maxlength="120" autocomplete="email" required/></div>
+      <div class="field"><label class="lbl" for="phone">Phone *</label><input id="phone" type="tel" maxlength="30" autocomplete="tel" required/></div>
+      <div class="field"><label class="lbl" for="address">Service address *</label><input id="address" maxlength="200" autocomplete="street-address" required/></div>
+      <div class="field"><label class="lbl" for="gallons">Pool size in gallons (if you know it)</label><input id="gallons" type="number" inputmode="numeric" min="0" max="200000"/></div>
+      <div class="field"><label class="lbl" for="salt">Do you have a salt system?</label>
+        <select id="salt"><option value="Not sure">Not sure</option><option value="Yes">Yes</option><option value="No">No</option></select></div>
+      <div class="field"><label class="lbl" for="notes">Anything we should know?</label><textarea id="notes" rows="3" maxlength="500"></textarea></div>
+      <div class="hp" aria-hidden="true"><label>Website <input id="website" tabindex="-1" autocomplete="off"/></label></div>
+      <p class="err hidden" id="err"></p>
+      <button class="btn" id="btn" type="submit">Submit</button>
+    </form>
+  </div>
+  <div id="thanks" class="card thanks hidden">
+    <h2>Thank you!</h2>
+    <p>We received your information and will be in touch shortly.</p>
+  </div>
+</div>
+<script>
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxpxLI0BMWhZCDur3qpUjaQZmh7XOggiA5B8Cg-MBKQE9WcY8uDEtwhjMUL_wY5Sm22bQ/exec';
+const $ = id => document.getElementById(id);
+
+function showErr(msg) { const e = $('err'); e.textContent = msg; e.classList.remove('hidden'); }
+
+$('f').addEventListener('submit', function (ev) {
+  ev.preventDefault();
+  $('err').classList.add('hidden');
+  const name = $('full_name').value.trim(), email = $('email').value.trim(),
+        phone = $('phone').value.trim(), address = $('address').value.trim();
+  if (name.length < 2) return showErr('Please enter your full name.');
+  if (!/^\S+@\S+\.\S{2,}$/.test(email)) return showErr('Please enter a valid email address.');
+  if (phone.replace(/\D/g, '').length < 7) return showErr('Please enter a valid phone number.');
+  if (address.length < 6) return showErr('Please enter your service address.');
+
+  const p = new FormData();
+  p.append('action', 'submitIntake');
+  p.append('full_name', name); p.append('email', email); p.append('phone', phone);
+  p.append('address', address); p.append('gallons', $('gallons').value);
+  p.append('salt', $('salt').value); p.append('notes', $('notes').value);
+  p.append('website', $('website').value);
+
+  const btn = $('btn'); btn.disabled = true; btn.textContent = 'Sending...';
+  fetch(SCRIPT_URL, { method: 'POST', body: p })
+    .then(r => r.json())
+    .then(res => {
+      if (res.error) { btn.disabled = false; btn.textContent = 'Submit'; return showErr(res.error); }
+      $('formWrap').classList.add('hidden');
+      $('thanks').classList.remove('hidden');
+    })
+    .catch(() => { btn.disabled = false; btn.textContent = 'Submit'; showErr('Something went wrong. Please try again.'); });
+});
+</script>
+</body>
+</html>

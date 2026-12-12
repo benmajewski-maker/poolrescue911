@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="robots" content="noindex"/>
+  <title>New Customers | EDPR</title>
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+  <style>
+    :root{--navy:#0c1a2c;--navy2:#152236;--gold:#c8a548;--muted:#8a9db5;--border:rgba(200,165,72,0.22);--ibg:rgba(255,255,255,0.06);--success:#4caf7d;--danger:#cf4444;}
+    *{margin:0;padding:0;box-sizing:border-box;}
+    body{background:var(--navy);color:#fff;font-family:'Inter',sans-serif;min-height:100vh;padding-bottom:60px;}
+    header{background:#0a1420;border-bottom:1px solid var(--border);padding:14px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:10;}
+    .logo{width:38px;height:38px;background:var(--gold);border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:'Oswald',sans-serif;font-size:12px;font-weight:700;color:var(--navy);flex-shrink:0;}
+    .htext h1{font-family:'Oswald',sans-serif;font-size:16px;font-weight:600;letter-spacing:.04em;}
+    .htext p{font-size:10px;color:var(--gold);letter-spacing:.1em;text-transform:uppercase;margin-top:1px;}
+    .container{padding:16px;max-width:700px;margin:0 auto;}
+    .card{background:var(--navy2);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:12px;}
+    .when{font-size:11px;color:var(--muted);margin-bottom:10px;}
+    .dup{background:rgba(207,68,68,.15);border:1px solid var(--danger);color:#fff;font-size:12px;padding:8px;border-radius:6px;margin-bottom:10px;}
+    .field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px;}
+    .lbl{font-size:10px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);}
+    .field input,.field select{background:var(--ibg);border:1px solid var(--border);border-radius:8px;color:#fff;font-family:'Inter',sans-serif;font-size:15px;padding:10px 12px;outline:none;min-width:0;}
+    .field select option{color:#000;}
+    .field input:focus,.field select:focus{border-color:var(--gold);}
+    .two{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+    .notes{font-size:13px;color:var(--muted);margin-bottom:10px;white-space:pre-wrap;}
+    .btns{display:flex;gap:10px;margin-top:6px;}
+    .btn{flex:1;padding:12px;border-radius:8px;font-family:'Oswald',sans-serif;font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;border:none;cursor:pointer;background:var(--gold);color:var(--navy);}
+    .btn.sec{background:transparent;color:var(--muted);border:1px solid var(--border);flex:0 0 35%;}
+    .btn:disabled{opacity:.5;cursor:not-allowed;}
+    .loading,.empty{text-align:center;color:var(--muted);padding:40px;}
+    .err{color:var(--danger);font-size:13px;margin-top:8px;}
+    .ok{color:var(--success);font-size:14px;font-weight:600;}
+  </style>
+</head>
+<body>
+<header>
+  <div class="logo">EDPR</div>
+  <div class="htext"><h1>New Customers</h1><p>Review and approve</p></div>
+</header>
+<div class="container"><div id="list" class="loading">Loading...</div></div>
+<script>
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxpxLI0BMWhZCDur3qpUjaQZmh7XOggiA5B8Cg-MBKQE9WcY8uDEtwhjMUL_wY5Sm22bQ/exec';
+let plans = [];
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function getPasscode() { return sessionStorage.getItem('edpr_passcode') || ''; }
+function askPasscode() {
+  const p = window.prompt('Enter passcode:') || '';
+  sessionStorage.setItem('edpr_passcode', p);
+  return p;
+}
+function badPass(msg) {
+  if (msg === 'Invalid passcode.') sessionStorage.removeItem('edpr_passcode');
+}
+
+function load() {
+  const passcode = getPasscode() || askPasscode();
+  fetch(SCRIPT_URL + '?action=getPendingCustomers&passcode=' + encodeURIComponent(passcode))
+    .then(r => r.json())
+    .then(data => {
+      if (data.error) { badPass(data.error); document.getElementById('list').innerHTML = '<p class="err">' + esc(data.error) + ' Reload the page to try again.</p>'; return; }
+      plans = data.plans || [];
+      render(data.pending || []);
+    })
+    .catch(() => { document.getElementById('list').innerHTML = '<p class="err">Request failed.</p>'; });
+}
+
+function render(pending) {
+  const list = document.getElementById('list');
+  list.className = '';
+  if (!pending.length) { list.innerHTML = '<p class="empty">No new customers waiting.</p>'; return; }
+  list.innerHTML = pending.map(p => {
+    const planOpts = '<option value="">Choose plan...</option>' +
+      plans.map(pl => '<option value="' + esc(pl.plan) + '" data-rate="' + esc(pl.rate) + '">' + esc(pl.plan) + ' ($' + esc(pl.rate) + ')</option>').join('');
+    return '<div class="card" data-id="' + esc(p.id) + '">' +
+      '<div class="when">Submitted ' + esc(p.submitted) + '</div>' +
+      (p.duplicate ? '<div class="dup">This email is already a customer: ' + esc(p.duplicate) + '</div>' : '') +
+      '<div class="field"><label class="lbl">Name</label><input class="f-name" value="' + esc(p.name) + '"/></div>' +
+      '<div class="two"><div class="field"><label class="lbl">Email</label><input class="f-email" value="' + esc(p.email) + '"/></div>' +
+      '<div class="field"><label class="lbl">Phone</label><input class="f-phone" value="' + esc(p.phone) + '"/></div></div>' +
+      '<div class="field"><label class="lbl">Service address</label><input class="f-address" value="' + esc(p.address) + '"/></div>' +
+      '<div class="two"><div class="field"><label class="lbl">Pool gallons</label><input class="f-gallons" type="number" value="' + (p.gallons || '') + '"/></div>' +
+      '<div class="field"><label class="lbl">Salt system</label><select class="f-salt"><option value="No"' + (p.salt === 'Yes' ? '' : ' selected') + '>No</option><option value="Yes"' + (p.salt === 'Yes' ? ' selected' : '') + '>Yes</option></select></div></div>' +
+      (p.salt === 'Not sure' ? '<div class="notes">Customer was not sure about a salt system.</div>' : '') +
+      (p.notes ? '<div class="notes">Notes: ' + esc(p.notes) + '</div>' : '') +
+      '<div class="two"><div class="field"><label class="lbl">Service plan</label><select class="f-plan" onchange="planChanged(this)">' + planOpts + '</select></div>' +
+      '<div class="field"><label class="lbl">Monthly rate ($)</label><input class="f-rate" type="number" step="0.01"/></div></div>' +
+      '<p class="err" style="display:none"></p>' +
+      '<div class="btns"><button class="btn sec" onclick="dismiss(this)">Dismiss</button><button class="btn" onclick="approve(this)">Approve</button></div>' +
+      '</div>';
+  }).join('');
+}
+
+function planChanged(sel) {
+  const opt = sel.options[sel.selectedIndex];
+  const rate = sel.closest('.card').querySelector('.f-rate');
+  rate.value = opt && opt.dataset.rate ? opt.dataset.rate : '';
+}
+
+function send(card, fields, btn, doneMsg) {
+  const err = card.querySelector('.err');
+  err.style.display = 'none';
+  card.querySelectorAll('button').forEach(b => b.disabled = true);
+  const p = new FormData();
+  p.append('passcode', getPasscode());
+  p.append('pending_id', card.dataset.id);
+  Object.keys(fields).forEach(k => p.append(k, fields[k]));
+  fetch(SCRIPT_URL, { method: 'POST', body: p })
+    .then(r => r.json())
+    .then(res => {
+      if (res.error) {
+        badPass(res.error);
+        card.querySelectorAll('button').forEach(b => b.disabled = false);
+        err.textContent = res.error; err.style.display = 'block';
+        return;
+      }
+      card.innerHTML = '<p class="ok">' + esc(doneMsg(res)) + '</p>';
+    })
+    .catch(() => {
+      card.querySelectorAll('button').forEach(b => b.disabled = false);
+      err.textContent = 'Request failed. Check the Customers tab before trying again.'; err.style.display = 'block';
+    });
+}
+
+function approve(btn) {
+  const c = btn.closest('.card');
+  const q = s => c.querySelector(s).value;
+  const name = q('.f-name');
+  if (!q('.f-plan')) { const e = c.querySelector('.err'); e.textContent = 'Choose a service plan first.'; e.style.display = 'block'; return; }
+  send(c, {
+    action: 'approveCustomer', full_name: q('.f-name'), email: q('.f-email'), phone: q('.f-phone'),
+    address: q('.f-address'), gallons: q('.f-gallons'), salt: q('.f-salt'), plan: q('.f-plan'), rate: q('.f-rate')
+  }, btn, res => name + ' added as ' + res.id);
+}
+
+function dismiss(btn) {
+  const c = btn.closest('.card');
+  if (!window.confirm('Dismiss this request without adding the customer?')) return;
+  send(c, { action: 'dismissPending' }, btn, () => 'Dismissed.');
+}
+
+load();
+</script>
+</body>
+</html>
