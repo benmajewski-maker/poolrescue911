@@ -37,6 +37,18 @@
     .lbl{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);}
     .field input{background:var(--ibg);border:1px solid var(--border);border-radius:8px;color:#fff;font-family:'Inter',sans-serif;font-size:14px;padding:11px 12px;outline:none;}
     .field input:focus{border-color:var(--gold);}
+    .chk-row{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:#fff;cursor:pointer;}
+    .chk-row input{width:18px;height:18px;accent-color:var(--gold);cursor:pointer;}
+    .waived{text-decoration:line-through;opacity:.6;}
+    .overlay{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;}
+    .pv-box{background:var(--navy2);border:1px solid var(--gold);border-radius:12px;padding:20px;width:100%;max-width:440px;max-height:90vh;overflow-y:auto;}
+    .pv-title{font-family:'Oswald',sans-serif;font-size:16px;letter-spacing:.06em;color:var(--gold);text-transform:uppercase;}
+    .pv-sub{font-size:12px;color:var(--muted);margin:4px 0 12px;}
+    .pv-row{display:flex;justify-content:space-between;gap:12px;font-size:14px;padding:7px 0;border-bottom:1px solid var(--border);}
+    .pv-row.pv-total{font-weight:700;font-size:16px;border-bottom:none;padding-top:12px;}
+    .pv-note{font-size:12px;color:var(--muted);margin-top:12px;}
+    .pv-warn{font-size:12px;color:var(--danger);margin-top:12px;}
+    .btn-secondary{background:transparent;color:var(--muted);border:1px solid var(--border);}
   </style>
 </head>
 <body>
@@ -68,7 +80,7 @@
       <label class="lbl">Amount ($)</label>
       <input type="number" id="customAmount" placeholder="0.00" step="0.01" min="0.01">
     </div>
-    <button class="btn" id="customBtn" onclick="generateCustomLink()">Generate Payment Link</button>
+    <button class="btn" id="customBtn" onclick="previewCustom()">Preview Invoice</button>
     <div id="customResult"></div>
   </div>
 
@@ -144,13 +156,14 @@ function renderList(customers) {
       <div class="cust-name">${c.name}</div>
       <div class="cust-plan">${c.plan}</div>
       <div class="row"><span>Monthly Service Fee</span><span>$${c.serviceFee.toFixed(2)}</span></div>
-      <div class="row"><span>Chemical Charges</span><span>$${c.chemicalTotal.toFixed(2)}</span></div>
+      <div class="row"><span>Chemical Charges</span><span id="chemDisplay_${i}">$${c.chemicalTotal.toFixed(2)}</span></div>
+      ${c.chemicalTotal > 0 ? `<label class="chk-row"><input type="checkbox" id="chem_${i}" checked onchange="updateTotal(${i})"> Charge for chemicals</label>` : ''}
       <div class="extra-row">
         <input type="text" class="extra-desc" id="extraDesc_${i}" placeholder="Extra item (e.g. repair, salt cell)">
         <input type="number" class="extra-amt" id="extraAmt_${i}" placeholder="$0.00" step="0.01" min="0" oninput="updateTotal(${i})">
       </div>
       <div class="row total"><span>Total Due</span><span id="totalDisplay_${i}">$${c.total.toFixed(2)}</span></div>
-      <button class="btn" id="btn_${i}" onclick="generateLink(${i})">Generate Payment Link</button>
+      <button class="btn" id="btn_${i}" onclick="previewInvoice(${i})">Preview Invoice</button>
       <div id="result_${i}"></div>
     `;
     list.appendChild(card);
@@ -172,7 +185,7 @@ function generateCustomLink() {
   }
 
   btn.disabled = true;
-  btn.textContent = 'Generating...';
+  btn.textContent = 'Sending...';
   result.innerHTML = '';
 
   const payload = new FormData();
@@ -187,7 +200,7 @@ function generateCustomLink() {
     .then(r => r.json())
     .then(res => {
       btn.disabled = false;
-      btn.textContent = 'Generate Payment Link';
+      btn.textContent = 'Preview Invoice';
       if (res.error) {
         if (res.error === 'Invalid passcode.') sessionStorage.removeItem('edpr_passcode');
         result.innerHTML = `<p class="err">${res.error}</p>`;
@@ -197,7 +210,7 @@ function generateCustomLink() {
     })
     .catch(() => {
       btn.disabled = false;
-      btn.textContent = 'Generate Payment Link';
+      btn.textContent = 'Preview Invoice';
       result.innerHTML = '<p class="err">Request failed.</p>';
     });
 }
@@ -209,24 +222,127 @@ function renderInvoiceResult(res, email) {
   return `<p style="color:var(--danger);font-size:12px;margin-top:10px;">⚠️ Could not email invoice. <a href="${res.url}" target="_blank" style="color:var(--gold);">Open payment link</a> to send manually.</p>`;
 }
 
-function updateTotal(i) {
+// Escapes text before putting it into the preview window's HTML.
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+// Works out every number for one customer card from the current form values.
+// "chem" is the chemical amount that will really be charged ($0 if waived).
+function getInvoiceParts(i) {
   const card = document.querySelectorAll('#list .card')[i];
   const c = JSON.parse(card.dataset.customer);
-  const extra = parseFloat(document.getElementById('extraAmt_' + i).value) || 0;
-  document.getElementById('totalDisplay_' + i).textContent = '$' + (c.total + extra).toFixed(2);
+  const chemBox = document.getElementById('chem_' + i);
+  const waived = !!chemBox && !chemBox.checked;
+  const chem = waived ? 0 : c.chemicalTotal;
+  const extraAmt = parseFloat(document.getElementById('extraAmt_' + i).value) || 0;
+  const extraDesc = document.getElementById('extraDesc_' + i).value.trim();
+  const total = Math.round((c.serviceFee + chem + extraAmt) * 100) / 100;
+  return { c, waived, chem, extraAmt, extraDesc, total };
+}
+
+function updateTotal(i) {
+  const p = getInvoiceParts(i);
+  document.getElementById('totalDisplay_' + i).textContent = '$' + p.total.toFixed(2);
+  const chemEl = document.getElementById('chemDisplay_' + i);
+  chemEl.textContent = '$' + p.c.chemicalTotal.toFixed(2);
+  chemEl.className = p.waived ? 'waived' : '';
+}
+
+// ── Preview window ───────────────────────────────────────────
+// Nothing is created or emailed until "Send Invoice" is pressed in here.
+let pendingSend = null;
+
+function showPreview(opts) {
+  pendingSend = opts.onSend;
+  const rows = opts.lines.map(l => `
+    <div class="pv-row">
+      <span>${esc(l.label)}</span>
+      <span>${l.waived ? `<span class="waived">$${l.was.toFixed(2)}</span> &nbsp;No charge` : '$' + l.amount.toFixed(2)}</span>
+    </div>`).join('');
+  const blocked = opts.total <= 0;
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.id = 'previewOverlay';
+  overlay.innerHTML = `
+    <div class="pv-box">
+      <div class="pv-title">Invoice Preview</div>
+      <div class="pv-sub">${esc(opts.who)}${opts.period ? ' &middot; ' + esc(opts.period) : ''}</div>
+      ${rows}
+      <div class="pv-row pv-total"><span>Total Due</span><span>$${opts.total.toFixed(2)}</span></div>
+      ${opts.email
+        ? `<div class="pv-note">Will be emailed to <b>${esc(opts.email)}</b> with a payment link.</div>`
+        : `<div class="pv-warn">No email on file. A payment link will be created, but nothing will be emailed.</div>`}
+      ${blocked ? '<div class="pv-warn">The total must be greater than $0 to send.</div>' : ''}
+      <button class="btn" onclick="confirmPreview()" ${blocked ? 'disabled' : ''}>Send Invoice</button>
+      <button class="btn btn-secondary" onclick="closePreview()">Back / Edit</button>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+function closePreview() {
+  const el = document.getElementById('previewOverlay');
+  if (el) el.remove();
+  pendingSend = null;
+}
+
+function confirmPreview() {
+  const fn = pendingSend;
+  closePreview();
+  if (fn) fn();
+}
+
+function previewInvoice(i) {
+  const p = getInvoiceParts(i);
+  const lines = [{ label: 'Monthly Service (' + p.c.billingMonth + ')', amount: p.c.serviceFee }];
+  if (p.c.chemicalTotal > 0) {
+    lines.push({ label: 'Chemical Charges', amount: p.chem, waived: p.waived, was: p.c.chemicalTotal });
+  }
+  if (p.extraAmt > 0) {
+    lines.push({ label: p.extraDesc || 'Additional Service', amount: p.extraAmt });
+  }
+  showPreview({
+    who: p.c.name,
+    period: p.c.billingMonth,
+    lines: lines,
+    total: p.total,
+    email: p.c.email,
+    onSend: () => generateLink(i)
+  });
+}
+
+function previewCustom() {
+  const name = document.getElementById('customName').value.trim();
+  const email = document.getElementById('customEmail').value.trim();
+  const desc = document.getElementById('customDesc').value.trim();
+  const amount = parseFloat(document.getElementById('customAmount').value) || 0;
+  const result = document.getElementById('customResult');
+
+  if (!name || !desc || amount <= 0) {
+    result.innerHTML = '<p class="err">Please fill in name, description, and an amount greater than $0.</p>';
+    return;
+  }
+  result.innerHTML = '';
+  showPreview({
+    who: name,
+    period: '',
+    lines: [{ label: desc, amount: amount }],
+    total: amount,
+    email: email,
+    onSend: () => generateCustomLink()
+  });
 }
 
 function generateLink(i) {
-  const card = document.querySelectorAll('#list .card')[i];
-  const c = JSON.parse(card.dataset.customer);
+  const p = getInvoiceParts(i);
+  const c = p.c;
   const btn = document.getElementById('btn_' + i);
   const result = document.getElementById('result_' + i);
-  const extraAmt = parseFloat(document.getElementById('extraAmt_' + i).value) || 0;
-  const extraDesc = document.getElementById('extraDesc_' + i).value.trim();
-  const total = Math.round((c.total + extraAmt) * 100) / 100;
 
   btn.disabled = true;
-  btn.textContent = 'Generating...';
+  btn.textContent = 'Sending...';
 
   const payload = new FormData();
   payload.append('action', 'createInvoice');
@@ -236,10 +352,10 @@ function generateLink(i) {
   payload.append('customer_email', c.email);
   payload.append('billing_month', c.billingMonth);
   payload.append('service_fee', c.serviceFee);
-  payload.append('chemical_total', c.chemicalTotal);
-  payload.append('extra_description', extraDesc);
-  payload.append('extra_amount', extraAmt);
-  payload.append('amount', total);
+  payload.append('chemical_total', p.chem);
+  payload.append('extra_description', p.extraDesc);
+  payload.append('extra_amount', p.extraAmt);
+  payload.append('amount', p.total);
 
   fetch(SCRIPT_URL, { method: 'POST', body: payload })
     .then(r => r.json())
@@ -247,7 +363,7 @@ function generateLink(i) {
       if (res.error) {
         result.innerHTML = `<p class="err">${res.error}</p>`;
         btn.disabled = false;
-        btn.textContent = 'Generate Payment Link';
+        btn.textContent = 'Preview Invoice';
         return;
       }
       btn.style.display = 'none';
@@ -256,7 +372,7 @@ function generateLink(i) {
     .catch(() => {
       result.innerHTML = '<p class="err">Request failed.</p>';
       btn.disabled = false;
-      btn.textContent = 'Generate Payment Link';
+      btn.textContent = 'Preview Invoice';
     });
 }
 </script>
